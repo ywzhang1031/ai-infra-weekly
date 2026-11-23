@@ -1,0 +1,110 @@
+{
+  "date": "2026-11-23",
+  "title": "从 PD 取舍到 GPU 关键路径与训练时长",
+  "summary": "本周先看H20-3e的累计消融与延迟代价，再看FlyDSL如何缩短小batch decode的GPU等待，最后区分训练step估计和整段作业完成时间。",
+  "tags": [
+    "推理框架",
+    "性能工程",
+    "训练系统",
+    "底层优化"
+  ],
+  "window": {
+    "start": "2026-11-16",
+    "end": "2026-11-23"
+  },
+  "sourceHealth": "degraded",
+  "coverage": [
+    "观察窗口为2026-11-16至2026-11-23（Asia/Shanghai，7天，未扩窗）。博客用原文发布日期，三篇关注论文按arXiv v1 UTC提交日纠正recent-list的公告日。全部入选在窗口内，无延伸条目。",
+    "来源健康为degraded。arXiv API读取超时，五类RSS均零，已回退到五类recent-list HTML、每类最多20条；取得98条去重论文，缺摘要的候选补读原文。逐源上限只覆盖列表切片，不能据此认定没有其他相关论文。",
+    "collector分族原始计数：arXiv100、RSS37、HTML8、Trending7。日期过滤与既有去重后缓存125条含3条告警；按arXiv ID/规范URL/标题复核，非告警发现记录122条（论文98、RSS15、HTML2、Trending7）。另定向加入2篇LMSYS原文，合计124条发现记录；不把原始计数相加当作窗内候选。全局360上限未触发。",
+    "窗内RSS为Google2、Microsoft2、Hugging Face7、BAIR0、NVIDIA4；BAIR feed取到的8条均在窗外。HTML仅vLLM2，PyTorch列表超时，LMSYS动态列表解析0；共用6次定向查询核验两篇LMSYS文章并补查PyTorch，后者覆盖仍有缺口。",
+    "3篇重点、5条关注均核对历史期刊去重。已检查原文图表及训练FLOP近似的条件；GPCPlace的PDF未能读取，未展示其图像。NarrowSpec已核验Figure 1。实验均为作者结果，本站未复现。"
+  ],
+  "highlights": [
+    {
+      "title": "Optimizing DeepSeek-V4.1-Flash PD & Colocate Serving on H20-3e",
+      "url": "https://www.lmsys.org/blog/2026-11-19-deepseek-v41-h20/",
+      "published": "2026-11-19",
+      "topic": "推理框架",
+      "summary": "把 prefill 的 token 并行与 decode 的请求并行分开，再逐项优化 Indexer、CUDA Graph 和 MoE。最有价值的是累计消融及重复次数：端到端变快时，TPOT 仍可能变差。",
+      "mechanism": "8×H20-3e 分为 4P+4D，经节点内 Mooncake/NVLink 传 KV；prefill 从 TP4 改为 interleaved CP4，decode 改 DP4，随后加入 FP8 DeepGEMM scoring、breakable graphs、TP MoE 和 K-tile 复用。TP MoE 用每专家跨 rank 分片缓解路由偏斜，代价是更慢的单次专家 GEMM；EP 对照未使用 DeepEP/MegaMoE。",
+      "limits": "同一 DeepSeek-V4.1-Flash、Humming W4A8、DSpark block=5；256 请求、并发24、名义输入61,440共享+4,096独有 token、每请求输出500、10次预热后清缓存，测量期命中率93.21%。累计配置的均值E2E 13.63→4.70 s、输出847→2,465 token/s；均值TPOT 3.20→5.62 ms。baseline及前三步各单次，后四步重复3/6/45/6次，不能把整条累计链当成每项独立显著收益。4卡混部与8卡PD的资源数不同，未形成同8卡资源预算的架构对照；4卡混部吞吐/GPU反而更高。",
+      "reading": "按 Measurement Setup → §1 CP/DP → §4 TP MoE 的两条 prefill trace → Follow-up Measurements → Reproduction 阅读。§3的图捕获需要文中固定实验分支，不能只按当前主分支复跑。"
+    },
+    {
+      "title": "Keeping Agents Fast: High-Interactivity Decode with FlyDSL MonoKernels in vLLM",
+      "url": "https://vllm.ai/blog/2026-11-18-flydsl-monokernels",
+      "published": "2026-11-18",
+      "topic": "底层优化",
+      "summary": "HIP graph 减少 CPU launch 成本后，小 batch decode 仍会在 GPU kernel 的启动、收尾与依赖边界间等待。MonoKernel 用持久线程块、权重预取和细粒度交接缩短这条关键路径。",
+      "mechanism": "作者显式设计融合边界和调度，FlyDSL负责编译。DeepSeek示例中K1准备attention及KV，K2串联attention后半、MoE和两次TP all-reduce；tagged mailbox让消费者等所需tile就绪，通信仍需同步。vLLM每步plan()选择支持的layer/step，prefill、混合batch或过宽step回到stock路径。",
+      "limits": "同节点TP2 MI355X的DeepSeek-V4.1-Flash对照，C1的P90 interactivity 318.1→429.1 token/s/user；AgentX每点3,600秒，总吞吐提升范围1.04–1.16×。主要权重布局含MXFP4 experts；正文未统一确认该TP2点全部attention/KV精度，应沿PR核对。跨模型图汇总混合interactivity、TPOT及step-time比值，不能当作统一服务指标。收益随并发变化；MI355X最多48行，投机位置与padding也计入；MI325X为42行且有额外权重副本。示意图宽度不是实测耗时，不代表整模型一个kernel。",
+      "reading": "先读 How MonoKernels Reduce Decode Latency 的Figure 2，再看 Choosing Model-Specific Kernel Boundaries 的Figure 3和 Specialized Decode in vLLM。最后核对 Results 的同节点TP2项、Scope and Limitations及链接PR #60397 / RFC #60904。"
+    },
+    {
+      "title": "Why your fine-tuning job takes longer than the FLOPs say",
+      "url": "https://huggingface.co/blog/Dharma-AI/predicting-fine-tuning-time",
+      "published": "2026-11-18",
+      "topic": "训练系统",
+      "summary": "把训练step成本与拿到GPU后的整段作业时长分开。评估、checkpoint、模型加载和共享I/O会改变排程需要的完成时间，单一MFU常数难以吸收这些差异。",
+      "mechanism": "以派发前可知的配置和模型元数据预测作业墙钟时长，排除排队时间。把eval总量、保存次数、保存参数量、每GPU负载等纳入24维CatBoost输入，理论FLOP时间也作为特征；比较解析模型、线性模型和boosting。",
+      "limits": "作者博客预览：272次SFT、约7,382 GPU-hours；单作业1/2/4张H200，来自8–32卡、1–4节点共享池；模型至15B，含LoRA及全参，Transformers/Unsloth。分层5折CV中CatBoost MAE为1.71±0.33 h，MFU=30%的FLOP基线为12.41 h；仅13个作业超过60 h，该组误差P90为18.51 h。全量训练精度、拓扑细节、公开数据/代码、嵌套选参或时间/模型族外推验证均未从来源确认。特征重要性不等于因果，H200内插分数不能直接用于新GPU或训练目标。",
+      "reading": "按 The estimate everyone uses is compute-only → What we built → The data → Results → How wrong is it, and where → Limitations 阅读。先明确标签起止点，再看平均分及长作业分组误差。"
+    }
+  ],
+  "watch": [
+    {
+      "title": "Humming in SGLang: Flexible Low-Bit Kernels for Efficient MoE Serving",
+      "url": "https://www.lmsys.org/blog/2026-11-18-humming-sglang/",
+      "published": "2026-11-18",
+      "topic": "底层优化",
+      "summary": "加载时准备权重布局与尺度，运行时JIT选择GEMM；Hopper路径在寄存器中将MXFP4重建为FP8操作数，避免物化整份8-bit权重。读Figure 1/2及Benchmark Details，区分backend收益和改变激活精度的收益。",
+      "limits": "8×H20-3e、DeepSeek-V4.1-Flash-1017、Humming0.1.18，部分集成/EP修复使用固定实验修订。同A16的EP1 prefill相对Marlin为1.07–1.23×，C1 decode吞吐反而低2.89%。AFP8为单独精度选择，不能并入同精度加速。原文有质量检查，但不证明所有长度/模型等价。"
+    },
+    {
+      "title": "A Runtime System for Mitigating Crossbar Port Contention on SM-Partitioned GPUs",
+      "url": "https://arxiv.org/abs/2611.24458v1",
+      "published": "2026-11-18",
+      "topic": "性能工程",
+      "summary": "GPCPlace说明SM分区仍会共享GPC到L2的crossbar端口。先profiling再选择spread或pack：前者端口多但有排队，后者隔离更强但带宽可能降低。适合读§III的放置规则和§IV对照。",
+      "limits": "14款NVIDIA GPU、每卡112种共置组合，含8层Llama-3-8B decode、AdamW和GEMM；五次中位数。相对Green Contexts平均收益最高1.15×、单例2.38×；Blackwell平均最高1.07×。不是完整LLM服务尾延迟实验；依赖driver QMD/TPC mask，图像PDF回退失败。"
+    },
+    {
+      "title": "NarrowSpec: Draft Hidden Width Need Not Match the Target in Speculative Decoding",
+      "url": "https://arxiv.org/abs/2611.23835v1",
+      "published": "2026-11-18",
+      "topic": "推理框架",
+      "summary": "缩窄DFlash/EAGLE-3的整条残差宽度，用adapter连接target特征，加载时折叠部分线性映射。读§2、Table 3及§5：更快的draft与较低acceptance要一起核算；head geometry固定，draft KV大小未随宽度下降。",
+      "limits": "SGLang、B200/GB10；Qwen3-8B NVFP4及GPT-OSS-20B MXFP4；880个SPEED-Bench提示、batch1、temperature0时decode TPOT加速1.06–1.12×/1.13–1.44×，排除首步prefill。各宽度按匹配数据预算从头训练且单seed，学习率依宽度选取，不能直接裁现有draft权重获得这些结果。"
+    },
+    {
+      "title": "TideCache: Efficient Hybrid LLM Serving with Transparent Cache Management and Layer-Wise Streaming",
+      "url": "https://arxiv.org/abs/2611.26619v1",
+      "published": "2026-11-19",
+      "topic": "推理框架",
+      "summary": "固定虚拟地址背后动态重新分配物理页，并在bounded-state层计算间隙预取下一global-attention层前缀；新生成KV仍常驻。读§4.1/4.2的remap和传输预算，再看§5的混合负载定义。",
+      "limits": "SGLang实现，GB300/GH200七种模型配置，部分大模型截层；ShareGPT开环与40K–110K多轮会话闭环混合，相对调优HiCache最多完成2.04× turns。P50 latency/token包含排队及prefill，不是ITL；依赖NVLink-C2C，不能外推普通PCIe单卡。"
+    },
+    {
+      "title": "180B Parameters, 32GB of RAM: Pushing MoE Inference to the Limit with Transformers",
+      "url": "https://huggingface.co/blog/moe-expert-streaming",
+      "published": "2026-11-18",
+      "topic": "性能工程",
+      "summary": "作者用跨层slot pool和expert-id→slot映射保留grouped_mm快路径，按路由从SSD读取专家并预取，结合Metal算子减少host/GPU空等。适合对照阅读缓存命中时仍慢的Python串行循环。",
+      "limits": "32GB M5、Qwen3.8-Flash-Next；3-bit专家、8-bit dense及磁盘n-gram表，后续再换GGUF布局。200-token短decode最终13.9 token/s，Strata14.8；为多项累计修改，完整质量等价与稳定服务尾延迟未从来源确认。Transformers PR #50717的API仍在讨论，不是现有稳定版能力。"
+    }
+  ],
+  "practice": {
+    "title": "用一张消融表审计收益、代价和重复证据",
+    "duration": "约90分钟",
+    "requirements": "普通CPU、Python 3标准库与H20-3e原文。输入为Overview累计表和Follow-up Measurements重复统计，无需GPU、模型下载或新服务。",
+    "steps": [
+      "把baseline及Step1–7的E2E、TTFT、TPOT、输出token/s抄入CSV，注明单位；另记录baseline/Step1–3为单次，Step4–7重复3/6/45/6次。",
+      "写一个只读CSV脚本，分别计算baseline→final和相邻行变化，核对端到端下降65.54%、输出吞吐约2.91×、TPOT约1.76×；检查“更低”为好还是“更高”为好。",
+      "写一页评审：区分累计配置收益和单项归因；标出Step5的0.79%变化落在作者1–1.6%运行波动量级内。为后续实测提出配对交错顺序、固定请求与到达时刻、逐请求保存和联合SLO条件。只制定实验协议。"
+    ],
+    "deliverable": "一份带单位及重复次数的CSV、一个校验脚本和一页证据审计。",
+    "acceptance": "能从原数重算13,633.80→4,698.65 ms和846.76→2,464.90 token/s；同时报告TPOT 3.20→5.62 ms的代价。明确93.21%缓存命中、不同阶段重复次数和4卡/8卡资源差异，不能将均值差或标准差直接当作显著性检验。"
+  },
+  "progress": []
+}
