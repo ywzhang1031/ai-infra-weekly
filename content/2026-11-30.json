@@ -1,0 +1,103 @@
+{
+  "date": "2026-11-30",
+  "title": "低比特省显存之后，怎样找到真正的服务收益",
+  "summary": "先拆开prefill的计算与传输粒度，再检查4-bit KV从指令到服务容量的收益链，最后看一次有前后对照和失败记录的单卡调优。重点是定义负载、核对真实执行路径，并保留质量与尾延迟代价。",
+  "tags": [
+    "推理框架",
+    "性能归因",
+    "GPU底层",
+    "受控基准"
+  ],
+  "window": {
+    "start": "2026-11-23",
+    "end": "2026-11-30"
+  },
+  "sourceHealth": "degraded",
+  "coverage": [
+    "窗口为2026-11-23至2026-11-30（Asia/Shanghai，7天，未扩窗）。7篇入选均核验原文日期；论文采用v1提交日，纠正recent-list的公告日。无窗口外延伸条目。",
+    "来源健康为degraded。arXiv API最新论文为11月25日，虽在7天窗口内，仍触发collector的3天陈旧阈值；五类RSS均0，随后使用recent-list HTML，每类上限20。不能将该告警解释为API没有窗内论文，也不能声称列表切片覆盖完整。",
+    "collector分族原始计数为arXiv280、RSS35、HTML16、Trending7；最终缓存304条含2条告警。排除告警并按arXiv ID/规范URL复核后为248条发现记录：论文219、RSS12、HTML10、Trending7。与标题去重交叉核对，无额外合并；全局360上限未触发。这不是248篇已读或已核实日期的文章，Trending时间只是发现时间。",
+    "窗内RSS为Google2、Hugging Face7、NVIDIA3、Microsoft0、BAIR0；后两者各取到8条但均未进入窗口。HTML为vLLM2及PyTorch8条日期不明候选；打开原文确认的两篇PyTorch文章均为11月12日，已排除。LMSYS动态列表解析0，1次定向官方搜索无结果，保留解析与检索覆盖缺口，未确认该来源本周有无新系统文章。",
+    "三篇重点、四条关注与历史公开期刊按URL/arXiv ID及标题核对，未重复。本期侧重推理与benchmark，底层优化由Hopper解码和SM120寄存器调度补充；未以超窗训练文章凑比例。原文实验均未经本站独立复现。",
+    "已读所选完整原文并核对实验条件。两篇重点论文HTML以inline SVG呈图，PDF各回退一次成功，检查了PipeAxes Figure 3–4及Hopper KV Table 2/Figure 1；Inkling原始结果图已检查。公开schema保持纯文字，未新增图片/公式字段；无可用图的短条目省略图块。"
+  ],
+  "highlights": [
+    {
+      "title": "PipeAxes: Decoupling Compute and Communication Granularities for Pipeline-Parallel LLM Serving",
+      "url": "https://arxiv.org/abs/2611.34615v1",
+      "published": "2026-11-25",
+      "topic": "推理框架",
+      "summary": "小token chunk便于插入decode，却反复加载权重；大chunk又会长期占住GPU和链路。PipeAxes把batch宽度、每次执行层数和网络row-group大小分开选择，以联合SLO goodput判断收益。",
+      "mechanism": "LayerSpool保留宽prefill batch及其RoPE/KV映射，每次只跑部分层，在层边界插入独立CUDA Graph的decode；将hidden与residual合并后用融合Triton Hadamard-INT4编码，按独立row groups走并行TCP连接。接收端StreamingParent对已到数据开始计算，scheduler按decode slack、链路速率和在途credit决定三个粒度；末级prefill完成立即采样首token。",
+      "limits": "vLLM v0.23.0/0fc695fc；BF16 Qwen3-8B、30B-A3B、32B。两张80GB PCIe A800无NVLink/P2P，另用24GB RTX4090/3090跨节点，100–1000 Mbps、30 ms RTT及指定jitter/loss。97组配对回放共5,016请求；同负载比较native vLLM、移植且校准的Revisit-PP及最佳静态配置，WAN对照也使用相同压缩优先传输。四级MoE的SLO goodput相对Revisit-PP为23.3×，相对Fixed-4096+Express为4.44×；64K混合负载短请求p95 TTFT由129.8 s降到512 ms。SLO同时要求短/长TTFT≤2/12 s、TPOT≤100 ms、每请求p95 ITL≤200 ms，Agent负载TTFT阈值翻倍。prefix caching关闭；60K长请求计算仍可超过12 s，不能把短请求达标写成所有请求达标。INT4的GSM8K下降0.46个百分点，SCBench只24题；重复次数/统计置信度及完整公开复跑仓库未从来源确认。",
+      "reading": "先读§2.2 Eq.1–4，理解重复权重加载的固定成本；再看Figure 3–4及§4的KV依赖和图隔离；随后读§6.1与§6.3的slack/准入，最后核对§7.1、Table 1和§8。23.3×是阈值下goodput比值，需同时看达标请求数与绝对速率。"
+    },
+    {
+      "title": "Fast 4-bit KV-Cache Decoding on Hopper GPUs: Why vLLM’s 4-bit Paths Are Slow and How to Fix Them",
+      "url": "https://arxiv.org/abs/2611.30027v1",
+      "published": "2026-11-23",
+      "topic": "GPU底层与性能归因",
+      "summary": "KV少读一半字节并不保证更快。Hopper没有原生FP4，软件解码可能超过指令发射预算；即使主kernel缩短，sink合并、旋转和写cache仍可能抵消整步收益。",
+      "mechanism": "用NVBit计数区分指令过多与串行等待，再以TMA producer和两个compute warpgroups重叠加载/解码/矩阵乘。写cache时把数据排成寄存器fragment顺序，交换QK/PV操作数，让解码K和V直接成为wgmma寄存器操作数，并减少小query组padding。质量配方包含K去均值、Hadamard旋转、4个BF16 sink和BF16 layer 0。",
+      "limits": "主要为H200 SXM141GB；kernel使用CUDA12.8、Torch2.14.1、Triton3.8.0，5次预热后50次CUDA-event中位数并清L2。vLLM0.33.0插件比较实际解析为XQA的FlashInfer FP8，另对照FA4 FP8。kernel每shape选最佳split而基线用各自heuristic，略偏向新kernel；服务中使用固定split规则。H200的大batch带宽为规格峰值的67–75%，不等于完整流量占满；Llama3.1-8B batch≥8的整步相对XQA为1.12–1.64×，batch1近乎持平。1K输入/8K输出±50%、Poisson到达、四API进程、同TTFT≤2 s且TPOT≤100 ms条件，99%达标容量为FP8的1.23–1.32×，72B FP8权重模型为1.67–2.20×。prefill-heavy负载更差。head_dim仅128，未验证TP性能/PD/真实共享前缀流量；GPU计数器不可用，NVBit支持指令计数而非完整stall归因。质量区间仍可漏掉约3个百分点量级的小退化，不把“未显著”写成等价。",
+      "reading": "按§3及Table 2 → §4/Figure 1 → §5计时与实际XQA检查 → §7/Table 8–9 → §9的小batch拆账和统计局限阅读。代码入口为原文Code availability指向的thomaszhang2661/kv4-hopper仓库；本刊未运行该插件。"
+    },
+    {
+      "title": "Hill-climbing Inkling 2 Mini inference on one RTX PRO 6000",
+      "url": "https://huggingface.co/blog/inkling-2-mini-inference-hillclimb",
+      "published": "2026-11-25",
+      "topic": "受控benchmark",
+      "summary": "这篇文章最值得复用的是control→candidate→control、负结果账本、预热与真实后端核查。总共46次有效运行的40%提升，包含更换框架和启用投机两段收益。",
+      "mechanism": "单张RTX PRO6000 96GB、SM120，约26B总参数/3B激活的looped MoE，24物理层产生48次layer visit，checkpoint混合NVFP4/MXFP8并带DSpark。先核对硬件及权重流量，再逐变量调优；最终vLLM nightly固定镜像、7 draft tokens、probabilistic draft sampling，缩短模型长度上限并留出drafter显存。用服务端usage计token，分开单用户、8用户、prefill和TTFT。",
+      "limits": "六类固定prompt、temperature1.0、thinking开启、最多512输出，启用speculation时12次重复。SGLang无投机约136 token/s，换vLLM无投机157，最终190.6；最终四次为189.3/190.4/191.1/190.7。8用户总吞吐约570→716，但SGLang DSpark默认并发上限4，改8后660，比较时必须看限制。约95%带宽上限是根据接受率约2.3 token/step与专家访问并集估算，未提供完整profiler归因，不能当作硬件极限定论。temp0六prompt字节一致、至250K的needle各3/3仅是有限正确性门槛，不能证明temp1的统计分布或所有任务等价。部署后TTFT约198 ms含互联网往返，与本地40 ms分开；模型混合精度，不能外推BF16或32GB卡。",
+      "reading": "The setup → Results表 → Why it stops around 190 tok/s → What didn’t work → Benchmarking gotchas → Verification and deployment。跟随原文链接读NielsRogge/inkling-2-mini-hillclimb的原始记录；bench.py链接已定位，本次代码页503，未将未读实现当作已验证计时细节。"
+    }
+  ],
+  "watch": [
+    {
+      "title": "How to Optimize NVFP4 Attention on NVIDIA RTX Blackwell Through Register Recycling",
+      "url": "https://developer.nvidia.com/blog/how-to-optimize-nvfp4-attention-on-nvidia-rtx-blackwell-through-register-recycling/",
+      "published": "2026-11-25",
+      "topic": "底层优化",
+      "summary": "把N128 score tile分为两个N64寄存器槽；一半softmax/quantize后回收寄存器，提前发下一tile的QK，避免第二份完整score buffer。适合对照生产者/消费者依赖及寄存器最后使用点。",
+      "limits": "RTX PRO6000 96GB，B1/H24/D128；相同NVFP4输入的core kernel最高1.64×，不含QKV量化及stride恢复，三独立进程交错计时。BF16→NVFP4模型E2E最高下降15.34%包含精度切换，不能全归因register recycling；OmniDreams长测仅每场景单进程，完整质量等价未从来源确认。原文主要图为视频，未提取视频画面，未使用装饰图。"
+    },
+    {
+      "title": "RankCast: Phase-Aware Rank Balancing in MoE Serving",
+      "url": "https://arxiv.org/abs/2611.33542v1",
+      "published": "2026-11-24",
+      "topic": "推理框架",
+      "summary": "prefill压低最忙rank的token数，decode压低最忙rank的活跃专家数；限制在Top-L候选与受保护Top-p内重选。预测下一层routing，将histogram/关闭mask搭载已有DeepEP消息并与计算重叠。",
+      "limits": "两节点各8×H800、RoCE、SGLang0.5.12/DeepEP1.2.1；BF16 Qwen3-235B的P/D分节点EP8，Qwen3.5-397B为混部EP16（后者精度未从已读设置确认）。相对原Top-k吞吐最高+19%、decode TPOT最多−10%，质量损失小于1个百分点；它改变路由，不能称无损。未与placement组合验证；预期Top-p保护也受decode路由预测误差影响。Figure 2是示意时间线；HTML为inline SVG，本短条目未额外做PDF回退。"
+    },
+    {
+      "title": "Announcing vLLM-GR: Efficient Inference for Generative Recommendation",
+      "url": "https://vllm.ai/blog/2026-11-24-vllm-gr-announcement",
+      "published": "2026-11-24",
+      "topic": "推理框架",
+      "summary": "把完整beam session放进EngineCore，共享历史prompt KV，用parent索引继承suffix KV，在设备端选择候选，并把下一decode的host准备与当前设备执行重叠。读Inside the Architecture及性能口径，系统贡献独立于推荐应用。",
+      "limits": "RTX PRO6000对照OneRec-1.7B BF16、1024输入/3输出、beam128/256、batch1/4/8，3次预热后48个batch的整批P99，含回CPU、不含HTTP。vLLM-GR/SID-GR候选池K=W，SGLang为2W；其他GPU/NPU图存在目录约束/样本数/后端修订差异，不合并为统一加速倍数。架构图已核验。"
+    },
+    {
+      "title": "Introducing the llama.cpp benchmark dashboard for AMD Ryzen and Radeon",
+      "url": "https://huggingface.co/blog/ggml-org/llamacpp-amd-bench",
+      "published": "2026-11-26",
+      "topic": "benchmark方法",
+      "summary": "把构建版本、硬件、模型、GGUF精度和上下文深度作为比较键，公开JSONL与每配置10次重复。PP512是只处理512输入；TG128从零上下文生成128输出，Context scaling另看已有上下文长度。",
+      "limits": "当前硬件gfx1151 Radeon8060S及gfx1201 R9700S；覆盖多种GGUF格式，Flash Attention开/关分别测。图中avg_ts为均值token/s，零深度TG不代表长上下文decode，更不等于HTTP并发TTFT/SLO。未独立下载全部dashboard数据或验证其他硬件性能。原文嵌入交互dashboard，未把头像当作技术图。"
+    }
+  ],
+  "practice": {
+    "title": "审计“主kernel更快，为何整步没变快”",
+    "duration": "约90分钟",
+    "requirements": "普通CPU、Python3标准库、Hopper 4-bit KV论文§9 Small batch与Table 1。无需GPU、模型下载、新服务或多卡。",
+    "steps": [
+      "抄一份带层范围及单位的CSV：batch1/16K例中，主decode kernel为382 vs702 µs，31个4-bit层合计848 µs，另加BF16 layer0约30 µs，FP8 attention路径为847 µs；标清这些是attention路径的每token总量。",
+      "写短脚本重算702/382≈1.84×，以及848−382=466 µs、847−702=145 µs的非主kernel开销；把sink merge269 µs放入466中，剩余197 µs明确只是该例的算术余额。",
+      "再核对BF16/FP8/NVFP4每行256/128/72 bytes，算出相对FP8理想容量比约1.78×，与完整配方实际KV槽位1.63×分开。写出下一轮若实测应固定的模型/长度/精度/后端/到达过程与联合SLO。"
+    ],
+    "deliverable": "一份注明来源段落的CSV、一个只做算术核对的脚本和一页关键路径说明。",
+    "acceptance": "所有时间用µs/token且层范围一致；能解释382µs的优势被合并/旋转/写cache等开销抵消，848+30不能与847之外的整模型时间混淆；不把估算容量比、作者数据复算写成新GPU测量或性能归因成果。"
+  },
+  "progress": []
+}
