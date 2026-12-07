@@ -1,0 +1,111 @@
+{
+  "date": "2026-12-07",
+  "title": "把缓存、片上并行与利用率放回关键路径",
+  "summary": "专家分页能省显存，混合组批能共享GPU，训练遥测能找到低效作业；但每一步都要回答资源争用发生在哪里、测量覆盖了什么、收益能否到达端到端。",
+  "tags": [
+    "推理框架",
+    "内存分层",
+    "GPU并行",
+    "训练测量"
+  ],
+  "window": {
+    "start": "2026-11-30",
+    "end": "2026-12-07"
+  },
+  "sourceHealth": "degraded",
+  "coverage": [
+    "本期窗口2026-11-30—2026-12-07（Asia/Shanghai，7天，未扩窗）。8条入选均核验第一方原文日期，论文采用v1提交日；无窗口外延伸条目。",
+    "collector原始分族计数：arXiv 280、RSS 38、HTML 16、Trending 9；这些计数包含来源内重复及窗外feed条目。最终缓存322条含2条告警；按arXiv ID/规范URL去重后为256条发现记录：论文213、RSS22、HTML12、Trending9。与标题去重交叉核对；不是256篇已读论文。另从一次定向LMSYS查询补入2篇第一方原文，共258条发现记录。全局360上限未触发，各来源/类别上限仍限制覆盖。",
+    "arXiv API的180条最新时间为12月3日，仍在7天窗口，但触发collector的3天陈旧阈值；五类RSS均0，继而使用recent-list HTML，每类最多20条。source_health=degraded；不能将这个告警解释为没有窗内论文，RSS零条也不证明没有相关研究。",
+    "窗内RSS：Google3、Microsoft1、Hugging Face8、BAIR4、NVIDIA6。HTML为vLLM4及PyTorch8条日期缺失候选；两篇相关PyTorch原文确认日期为12月1日，其余日期未从来源确认。LMSYS动态parser=0，1次官方定向搜索补足入选原文，仍保留列表解析覆盖缺口。Trending日期仅为发现时间，未作为新发布依据。",
+    "重点为2篇推理系统与1篇训练测量；关注补充KV池、benchmark、投机流水、编译互操作与接口可靠性，没有以泛Agent或模型榜单凑数。所有原文实验未经本站独立复现；无Jev、额外模型API或强制社交搜索。",
+    "重点已检查Paged Experts原始SVG架构图、SiblingAttention PDF Figure3–4与Table3/Figure11、TFU原始Figure2及公式。SiblingAttention仅做一次PDF fallback；关注项的inline SVG未全部回退，图表未从来源确认的部分不作数字依据。公开schema保持纯文字，不透传图片或公式HTML。"
+  ],
+  "highlights": [
+    {
+      "title": "Paged Experts: Serving MoE Models Larger Than Your GPU in SGLang",
+      "url": "https://www.lmsys.org/blog/2026-12-02-paged-experts/",
+      "published": "2026-12-02",
+      "topic": "推理框架与分层内存",
+      "summary": "把GPU显存当作专家缓存，按实际路由搬入缺失权重，为KV或更大模型腾出空间。路由局部性决定搬运量，稀疏模型的单流结果不能外推高并发。",
+      "mechanism": "每层GPU保留K个专家槽、pinned RAM保留全量专家；GPU内decide选择非本步所需的LRU槽，copy按设备端列表从host读入，expert ID映射为slot ID后复用原MoE kernel，均可进入decode CUDA Graph。专家并集超过K时分waves；NVMe层保留只读权重副本，避免逐出时写回。预测pre-copy能隐藏部分miss。",
+      "limits": "SGLang 1bad592d4c、指定CUDA13镜像；RTX5070Ti16GB/PCIe5x16/62GB RAM与4070Laptop8GB/PCIe4x8/WSL2分别报告。Qwen3-30B-A3B GPTQ-Int4在K91/128、10240-token KV下241.5 tok/s；8个ShareGPT prompt逐条请求，每条256输出、去首token后速率取中位数，预热16请求且关prefix cache。gpt-oss-20b在另一个同KV且mem-fraction0.95的可全驻留设置，paged176.8 vs179.4 tok/s。CUPTI单请求256步、pre-copy关闭的拷贝为GPTQ 0.195/4.376ms、FP8 3.525/9.824ms，不能拼成默认配置速度。全量host副本额外耗RAM；NVMe长prompt TTFT约8.9s。BF16/FP8/INT8需deterministic设置才验证层级bit一致；Marlin仅核对slot字节及GSM8K，不宣称所有格式逐token确定。",
+      "reading": "先读§1/Figure1的专家位置与映射，再读§3.1–3.3的miss和字节模型，随后§4.3–4.5的CUDA Graph、waves与只读副本，最后核对§6的计时与测量陷阱。原文链接#46457为图节点优化、#51279为pre-copy；未在本刊运行。"
+    },
+    {
+      "title": "SiblingAttention: Efficient Prefill-Decode Attention Parallelism via Tensor-Vector Specialization",
+      "url": "https://arxiv.org/abs/2612.05716v1",
+      "published": "2026-12-03",
+      "topic": "GPU底层与混合组批",
+      "summary": "同一个SM上的并发可能仍争用Tensor Cores。它将prefill放Tensor单元、decode放vector单元，在persistent CTA内分配warpgroups，让资源互补成为可测的并行。",
+      "mechanism": "decode softmax在prefill softmax活跃时让出vector资源，以尽早发起prefill PV；FP16 GEMM累加减少寄存器，softmax关键操作仍FP32。Q转入寄存器后让shared memory复用给V，片上资源非对称分配；prefill结束后warpgroup可接剩余decode tiles。",
+      "limits": "CuTe DSL实现并接vLLM V1；kernel在H20 96GB SXM5/H100 80GB PCIe用FP16输入，主测C1024、decode N64或context16K，变更另一维。对照FA3、FlashInfer及其POD实现；相对POD的几何均值加速在H20为1.82–2.07×，H100为1.04–1.38×。端到端只在单H20测Llama3-8B/GPT-OSS20B，1024-token预算、64-token页，arXiv和Mooncake Tool/Agent trace以1×回放；相对POD吞吐+7.2–15.4%，相对FA3几何均值仅+3.7%。P95 TTFT相对POD下降13.1–27.7%。没有联合SLO容量结论。随机含outlier输入的最大输出RMSE9.18e-4，不能代替任务质量等价。完整权重精度、固定软件版本、重复次数及公开复跑仓库未从来源确认；不外推SM120。",
+      "reading": "按§2资源争用→Figure3–4及§4–6机制→§7.2基线与负载→Table3端到端→§8.6精度阅读。比较并行效率max(tp,td)/tpd时，tp、td须来自同一实现的独立执行；高效率不自动意味着两倍加速。"
+    },
+    {
+      "title": "Measure GPU Compute Efficiency at Scale with NVIDIA Tensor Flop Utilization",
+      "url": "https://developer.nvidia.com/blog/measure-gpu-compute-efficiency-at-scale-with-nvidia-tensor-flop-utilization/",
+      "published": "2026-12-04",
+      "topic": "训练系统与性能测量",
+      "summary": "用Tensor pipe activity乘实际SM时钟/参考时钟，再跨作业GPU和时间采样求均值，形成TFU。它适合筛选需要诊断的训练作业，不能单独给出瓶颈归因。",
+      "mechanism": "从DCGM读取Tensor活动与SM时钟，按GPU UUID和job标签关联，统一Hz/MHz及比例量纲；采样和scrape间隔≤30s，缺失读数跳过。新旧Exporter字段不同。TFU计入padding和activation recomputation，接近硬件Tensor工作量而非严格的有效模型工作量。",
+      "limits": "第一方博客报告混合精度MoE hybrid Mamba-Transformer的6144张GB200、约30天预训练，TFU与应用MFU平均差在1个百分点内，174个作业相关系数0.98；确切模型规模和workload token分布未从该文确认。54.8M GPU-hour分组统计中，通用LLM训练17.2%、推理5.8%来自不同作业样本，非等资源基准。各类约450–790个作业、偏向大作业，遥测覆盖55–93%，图中95%CI仅针对抽样误差；不能当行业常数。TFU高也可能是重计算多，低也可能是decode带宽受限；仍需step time/tokens/s与Nsight时间线。本文不独立复核上游论文全套数据。",
+      "reading": "先读MFU and HFU与Tensor Flop Utilization，再核对Table1字段、Table2参考时钟和PromQL，最后读Figure2及Interpreting utilization metrics。保留MFU、HFU、TFU的工作计数边界，避免把utilization百分数当优化成果。"
+    }
+  ],
+  "watch": [
+    {
+      "title": "XPool: A Zero-Redundancy, Near-Zero-Overhead Multi-Tier KV Pool for Sparse-Attention LLM Serving",
+      "url": "https://arxiv.org/abs/2612.05921v1",
+      "published": "2026-12-03",
+      "topic": "KV与PD分离",
+      "summary": "主KV稳态只驻留一层，把host备份式容量C变为可用host+HBM容量C+G；用in-graph token管理、MoE窗口或attention融合隐藏双向交换，pause gate隔离PD ingestion对紧急writeback的争用。读§3.2、§4–6及§7.1。",
+      "limits": "8GPU、DP8/EP8/TP1、MTP3；HY4混合FP8/4-bit/BF16与DeepSeekV3.2 FP8/BF16，均FP8 MLA KV；Code.Debug80–120k及NarrativeQA50k+。同引擎GPU-only对照吞吐+42.0–62.6%；跨SGLang+HiSparse对照还混有实现差异。3P1D开关pause gate+14%。GPU具体SKU、host预算绝对值和软件版本未从已读设置确认；饱和吞吐不等于SLO goodput。与只读专家分页不同，KV逐出可能必须写回。已检查原始access heatmap，未复跑。"
+    },
+    {
+      "title": "When Does a Cheaper LLM Serving Benchmark Pick the Wrong Deployment? A Preregistered Test Across Models and Engines",
+      "url": "https://arxiv.org/abs/2612.04608v1",
+      "published": "2026-12-02",
+      "topic": "benchmark方法",
+      "summary": "区分数值拟合与部署选择：把draft→review→final三段依赖摊成独立请求可能错误打平候选；保留依赖的replay与live calibration比较，并对所有并列最优的最坏成员计损失。读§VI、VII与Threats to Validity。",
+      "limits": "RTXA600048GB、FP16/temperature0、Qwen2.5-7B及Mistral7B；vLLM0.11.2/SGLang0.5.23，8候选、1/4 tasks/s、每call128token、两次重复。Qwen单deadline最坏损失23.8/30.8pp，但预注册“平均损失>5pp”在两引擎均未通过，Mistral无损失；不能只报峰值。replay上界≤3.7pp是超过live噪声底的损失。bootstrap只重采样题目；代码称待接收后公开，不能称已可完整复现。图像为inline SVG，本短条目未做额外PDF回退。"
+    },
+    {
+      "title": "HeadStart: Verifier-Guided Parallel Drafting for Speculative Decoding",
+      "url": "https://arxiv.org/abs/2612.06227v1",
+      "published": "2026-12-03",
+      "topic": "投机解码流水",
+      "summary": "用verifier中间层探针预测首次拒绝位置和修正token，在另一CUDA stream打包准备候选后继块；最终边界与anchor吻合才复用，下一轮仍需target验证。源码/机制阅读重点是跨轮依赖与提交权。",
+      "limits": "单H200、BF16、greedy temperature0、batch1、CUDA Graph、2048token上限、3重复；Qwen3-4/8/14B配DFlash/DSpark，七套评测。相对配对顺序drafter为1.03–1.11×；摘要的最高54/44是AR归一化加速的百分点，不是54%/44%时延下降。相同输出仅在所测greedy设置成立，不能外推temperature1采样。图像未从本次提取确认，未循环回退。"
+    },
+    {
+      "title": "Combine Tile Code and SIMT Library Calls in One Kernel with NVIDIA CUDA Tile",
+      "url": "https://developer.nvidia.com/blog/combine-tile-code-and-simt-library-calls-in-one-kernel-with-nvidia-cuda-tile/",
+      "published": "2026-12-03",
+      "topic": "编译与kernel融合",
+      "summary": "CUDA13.5 preview让tile kernel通过.tilelib契约调用SIMT设备库，编译器按shape/dtype/目标GPU选择线程布局、shared memory和barrier，避免两段tile代码经全局内存交换。读How CUDA Tile calls SIMT library functions及foreign_call示例。",
+      "limits": "分布式FFT比较为VR200NVL72、1–64GPU、512³–2048³、FP32/FP64，对照cuFFTMp且仅称相近性能；RTX5090表面重建1.5–2.8×还切换了FP32→TF32，不能全归因fusion。preview依赖和资源hint可能影响编译，不代表现有工具链即装即用。原始Figure1已检查；无本刊运行证据。"
+    },
+    {
+      "title": "Announcing SGLang v1.0",
+      "url": "https://www.lmsys.org/blog/2026-12-04-sglang-v1/",
+      "published": "2026-12-04",
+      "topic": "框架可靠性与升级",
+      "summary": "关注配置语义：无法满足用户显式参数时应拒绝，避免静默覆盖；废弃接口先告警再移除。sgl-router取代gateway，Rust serving stack仍默认关闭且experimental。与可复现benchmark的“实际生效配置”直接相关。",
+      "limits": "DFLASH/DSpark显式speculative-num-steps>1此前被降为1，v1启动拒绝；admin routes需要独立admin-api-key。router尚缺TLS终止与限流，需要迁移评估；正式兼容策略及迁移文档仍待补。本文是接口变更说明，不当作新吞吐证据；原始serving stack图已检查。"
+    }
+  ],
+  "practice": {
+    "title": "用原始数据核对专家分页的字节关键路径",
+    "duration": "约90分钟",
+    "requirements": "普通CPU、Python3标准库、Paged Experts §3.2与§6。不需要GPU、模型下载、服务或多卡。",
+    "steps": [
+      "从§3.2抄一份CSV：GPTQ的copy0.195ms/step4.376ms/7.4MB，以及FP8的copy3.525ms/step9.824ms/179MB；注明pre-copy关闭、单请求256个captured steps和数据来源。",
+      "用短脚本计算拷贝占比约4.46%/35.88%，以及MB/ms换算的约37.95/50.78GB/s；标明原文数字已舍入，不能用它替代同一工具的带宽测量。",
+      "逐项写下若要与§2默认速度比较还缺哪些对齐条件：pre-copy开关、KV预算K、prompt、首token处理、预热、CUPTI开销。列出多请求时应测的专家并集、TTFT/TPOT与到达过程。"
+    ],
+    "deliverable": "一份带配置/单位/原文段落的CSV、算术脚本和一页测量边界说明。",
+    "acceptance": "毫秒、MB、GB/s单位一致；可复算4.46%与35.88%，并解释为何不能将单请求copied bytes或CUPTI时间直接变成并发服务结论。该产物只算原文数据复算，不算新的GPU benchmark或profiler成果。"
+  },
+  "progress": []
+}
