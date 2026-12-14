@@ -1,0 +1,103 @@
+{
+  "date": "2026-12-14",
+  "title": "投机解码、弹性扩容与通信诊断的测量边界",
+  "summary": "把一趟前向中的草稿与验证、扩容时的带宽争用、跨rank配置漂移放回同一条系统关键路径。先对齐提交语义、SLO与实验条件，再谈加速。",
+  "tags": ["推理框架", "投机解码", "SLO", "通信诊断", "训练系统"],
+  "window": {"start": "2026-12-07", "end": "2026-12-14"},
+  "sourceHealth": "degraded",
+  "coverage": [
+    "窗口2026-12-07—2026-12-14（Asia/Shanghai，7天，未扩窗）。3篇重点、5条关注均核验第一方原文日期；论文采用v1提交日，无窗口外延伸阅读。NCCL博客页面标12月9日，feed标12月10日，采用页面日期。",
+    "collector原始分族计数为arXiv280、RSS35、HTML16、Trending7，含来源重复及窗外feed项；最终缓存314条含2条告警。按arXiv ID/规范URL去重后252条发现记录：论文220、RSS14、HTML11、Trending7；不是252篇已读论文。全局360上限未触发，各类别和来源上限仍限制覆盖。",
+    "arXiv API180条最新提交日为12月10日，仍在7天内但触发3天陈旧阈值；五类RSS均0，继而使用recent-list HTML，每类上限20条。API/RSS告警和source_health=degraded表示覆盖路径缺口，不代表没有窗内研究。",
+    "窗内RSS为Google2、Microsoft1、Hugging Face8、NVIDIA3，BAIR0；HTML为vLLM3及PyTorch8条无列表日期的候选。两篇PyTorch原文核实12月10日；其余未核日期条目不作本期新证据。LMSYS动态parser=0，1次官方定向查询无结果，列表覆盖仍有缺口。Trending时间为发现时间，未用作发布日期。",
+    "入选以推理机制、SLO和GPU通信为主，补充流水线训练与TorchTitan；历史期刊按canonical URL/arXiv ID/标题核对无入选重复。未用泛Agent产品或模型榜单凑数，未使用Jev、额外模型API或强制社交搜索。",
+    "已检查ZAYA原始交互Figure1/2/4、Unison公式4–5及PDF Figure1、DualCol Figure5、FuseFlow Figure4和Kimi Figure1。Unison仅一次PDF fallback，使用本地渲染核验；PipeTempo的inline SVG未另做PDF回退。NCCL主要证据是诊断日志，不以封面图证明机制。公开schema保持文字，不透传图像或公式HTML。所有性能结果来自原文，本刊未独立复跑。"
+  ],
+  "highlights": [
+    {
+      "title": "ZAYA1.5-8B-Diffusion on vLLM: Drafting and Verifying in One Forward Pass",
+      "url": "https://vllm.ai/blog/2026-12-10-zaya1.5-8b-diffusion",
+      "published": "2026-12-10",
+      "topic": "投机解码与框架执行",
+      "summary": "同一组权重在一趟前向中验证上一块并准备下一块，减少重复读取权重与KV。关键是未提交的草稿不能成为下一块canvas的可见前缀。",
+      "mechanism": "每请求8个causal verify行和16个bidirectional mask行，共24行；mask只读已验证上下文和其他mask。接受a个草稿后提交a+1个token，再选匹配位置的7个mask行；rank256 Markov head按前一个token修正采样logits。卷积状态按位置存入ring，后续覆盖被拒草稿的状态。",
+      "limits": "ZAYA为8.8B总/1.3B激活MoE。单GB200、GB300、MI355X，所选agentic/reasoning prompts，temperature1、最多4096输出、并发1–128；FP8专家、BF16 KV、关prefix cache。相对同模型AR，GB300并发1约2.2×、128约1.7×。聚合吞吐取全部请求在途后至最后提交后的首个完成，不等于完整请求生命周期goodput。single-forward原文tokens/forward为3.2，double-forward为5.4/2=2.7；不能只比较每轮接受数。精确prompt清单、重复次数与误差条未从来源确认；分布保持是验证算法的条件性性质，未由本站证明或复现，不等于逐token相同。未核验SM120支持。",
+      "reading": "按Two kinds of rows, one attention mask与Figure1 → What one step does/Figure2 → One forward or two → Integration中的convolution state → Performance/Figure4脚注阅读。原文链接PR #73426，本文未验证其合入状态或运行代码。"
+    },
+    {
+      "title": "Unison: SLO-Driven Bandwidth Scheduling for Elastic LLM Serving",
+      "url": "https://arxiv.org/abs/2612.16457v1",
+      "published": "2026-12-10",
+      "topic": "弹性扩容与SLO调度",
+      "summary": "给在线推理绝对优先级会饿死新副本的权重传输，排队反而让更多请求超时。Unison按同时满足TTFT和TPOT的请求净增量选择带宽计划。",
+      "mechanism": "JSAM用实时队列与离线profile模拟常量份额和一次切换计划，纳入权重传完后的副本就绪延迟；只执行计划的初始份额并滚动重算。控制器限制在途RDMA字节，使带宽收回不必等大队列排空。",
+      "limits": "6台单卡Quadro RTX4000 8GiB、ConnectX6Dx200Gbps；vLLM0.19.1/NCCL2.27.5/CUDA12.9，PD用NIXL0.9.0。Qwen3-1.7B及Llama3.2-3B，跨节点TP2；为持续制造争用将交换机出口整形至5/10Gbps。4段缩放BurstGPT trace；参考8并发1024/256，TTFT阈值5倍、TPOT2倍参考时延。对照SP/FS/SJF/EDF/Karuna；Qwen PD nominal联合达标率93.49%，较SP高34.64个百分点。128KiB在途窗在5Gbps时权重goodput4.10Gbps、最大撤回排空1.33ms。该结果不能外推原生200Gbps集群。权重精度、端到端重复次数及可完整复跑仓库未从来源确认；二元目标忽略轻微超时的剩余价值。",
+      "reading": "先读§2.2的SP反例与Figure1，再读§3.3公式4–5的同请求集合净得分、§3.4在途字节限制，最后核对§5设置、Table2和§5.2窗口微基准。不要将各trace的P95均值写成合并请求的P95。"
+    },
+    {
+      "title": "Solve NCCL Communication Issues Faster with Runtime Diagnostics",
+      "url": "https://developer.nvidia.com/blog/solve-nccl-communication-issues-faster-with-runtime-diagnostics/",
+      "published": "2026-12-09",
+      "topic": "训练通信与运行时诊断",
+      "summary": "把通信报错或慢步先缩小到具体rank、主机和配置差异。Active诊断测试实际路径；RAS诊断比较运行中作业的一致性，二者观测范围不同。",
+      "mechanism": "NCCL_RUN_DIAGNOSTICS=1在communicator初始化时同步运行；NCCL_RUN_RAS_DIAGNOSTICS=1或ncclras -D从RAS收集跨rank信息。2.32新增带宽验证和多项配置/路径检查；[INFO]只提示检查，不中止创建，也不自动修复。",
+      "limits": "原文两节点8rank示例以1MiB/16QP的ib_write_bw竞争负载制造异常：rank1/5为136.1Gbit/s、中位440.0；去除竞争后439.6–441.2。这是诊断示例，非模型吞吐实验。另一个64节点512rank/H100示例发现504–511的NCCL_IB_HCA未设置，定位旧系统配置；报告约30%整作业慢化，未提供模型、精度、workload或受控误差。初始化约5.8s、RAS查询41.8ms是该示例耗时，不能当固定开销。RAS不测每个collective的包传输；无法替代CPU launch、GPU就绪与实际网络时刻的关联。",
+      "reading": "先读How to determine whether to use active or RAS diagnostics，再沿两个walkthrough的symptom → rank异常 → QP/配置来源 → 修复后核对走读；最后核对What's new中的2.31已有框架与2.32新增项。本文不执行竞争流量、停止进程或改集群配置。"
+    }
+  ],
+  "watch": [
+    {
+      "title": "Optimizing Kimi K3.1 Pro on NVIDIA Vera Rubin: Up to 8× the Throughput of GB300",
+      "url": "https://vllm.ai/blog/2026-12-10-kimi-k31-pro-vera-rubin",
+      "published": "2026-12-10",
+      "topic": "并行布局与容量",
+      "summary": "DWDP分片dense权重并提前两层经NVLink取回，配合DEP腾出HBM；DPLB按上下文工作量路由、scheduler按估计时间封顶。阅读DWDP→DPLB→HBM KV pool，区分token均衡与时间均衡。",
+      "limits": "2.78T总/约105B激活，VeraRubin与GB300 NVL72，vLLM+Dynamo；Figure1是跨代整栈曲线。8.08×含硬件、布局、kernel和缓存变化，不能归因单项。DEP16的scheduler A/B将等待占比30.0%降至24.5%，也不等于端到端时延下降同样比例。精度和完整AgentX设置未从本文确认，未追溯其所有上游测试。"
+    },
+    {
+      "title": "Dual-Column Tensor Parallelism for MoE Inference",
+      "url": "https://arxiv.org/abs/2612.16928v1",
+      "published": "2026-12-10",
+      "topic": "MoE并行与通信",
+      "summary": "up/down projection都沿输出维切分，保留down GEMM完整归约维；中间all-gather、末端融合all-to-all换取计算效率与重叠。读§2–3后核对AppendixA及Figure5：最少通信布局取决于专家宽度与GPU数。",
+      "limits": "8张Blackwell、HY4 H6144/I2048/E256/top8，routed专家NVFP4、shared专家8-bit。层级基准用合成权重和近似均匀路由；EP用MegaMoE nv_dev，classicTP用TensorRT-LLM。vLLM 1P1D、约110k真实prompt、MTP4的端到端decode最高1.11×，不能用层级最高1.4×代替。具体GPU SKU与独立复跑未从来源确认。"
+    },
+    {
+      "title": "FuseFlow: Mega Kernel system for General and Efficient Computation and Communication Overlapping",
+      "url": "https://arxiv.org/abs/2612.16414v1",
+      "published": "2026-12-10",
+      "topic": "GPU底层与通信重叠",
+      "summary": "persistent CTA内以producer-consumer流水融合GEMM、ReduceScatter、Norm和AllGather；rank-interleaved swizzling和chunk调优处理依赖，模拟器筛选后仍在GPU实测候选。读Figure4及§4–6，重点查谁等谁。",
+      "limits": "8张Hopper/NVSwitch900GB/s，CUDA13/NCCL2.29/PyTorch2.13/CUTLASS4.7；SGLang、prefill chunk16384，Qwen3-32B/Llama3.3-70B/Qwen3-30B-A3B，对照AsyncTP/FLUX/TokenWeave。摘要最高1.31×端到端吞吐不等于任意shape收益；GPU具体SKU、精度及复跑条件未从已读设置确认。已检查原始Figure4，无本刊运行。"
+    },
+    {
+      "title": "PipeTempo: Stagewise Accumulation for Asynchronous Pipeline-Parallel Training",
+      "url": "https://arxiv.org/abs/2612.17260v1",
+      "published": "2026-12-10",
+      "topic": "流水线训练与更新语义",
+      "summary": "按各stage的局部延迟选择梯度累积间隔，后段更频繁更新，最多保留两版权重；保持相同并发batch不等于相同optimizer更新batch。先读§3，再读§5和AppendixD的iso-time比较。",
+      "limits": "质量实验为FineWeb-Edu/SmolLM2 135M与360M、context1024、Muon/Nesterov；吞吐另用1.09B BF16、最多64张H100、MegatronCore0.20、ZeRO1。各法独立调microbatch，同硬件/内存上限不等于相同占用；理论SCG与实验Muon分开。较低同token验证loss不能单独证明更快time-to-quality。inline SVG未做额外PDF回退。"
+    },
+    {
+      "title": "Meta and NVIDIA Accelerate a Muse Spark Open Pretraining Workload 4× on Vera Rubin NVL72 with TorchTitan",
+      "url": "https://pytorch.org/blog/meta-and-nvidia-accelerate-a-muse-spark-open-pretraining-workload-4x-on-vera-rubin-nvl72-with-torchtitan/",
+      "published": "2026-12-10",
+      "topic": "训练栈与benchmark审计",
+      "summary": "FSDP2/CP/EP、Dist-MoE融合和activation/optimizer offload组成816B训练方案。先读Benchmark Setup and Results及依赖表，再读技术组件；不要先接受标题倍数。",
+      "limits": "单架64GPU、32K序列、约2.1M token/step，短稳态测量；MXFP8最高4×、BF16约3×相对初始GB300基线。优化组force-balanced routing、初始组learned routing，另有硬件与软件版本变化，无法当单因素消融或收敛证明。原文提供固定提交和draft PR #6346，但本文未验证合入/复跑；未来async checkpoint与MXFP8 attention不计已交付结果。"
+    }
+  ],
+  "practice": {
+    "title": "用CPU表格核对single-forward的位置与提交边界",
+    "duration": "约90分钟",
+    "requirements": "普通CPU、Python3标准库、ZAYA原文Figure1/2与What one step does。不下载权重，不启动服务，不要求GPU或多卡。",
+    "steps": [
+      "固定最新已验证位置p=100，输入本步接受草稿数a=0到7。写8行CSV：a、新提交token数a+1、新anchor位置p+a+1、下一块7个mask位置p+a+2到p+a+8。",
+      "用短脚本检查8种结果：位置连续、长度7、都在本轮canvas的p+1到p+16内；分别列a=0和a=7两端。对照Figure1写出mask不能读取本步未验证draft的原因。",
+      "另列原文single-forward3.2 tokens/forward与double-forward5.4 tokens/step、2 forward/step，复算后者2.7 tokens/forward。写明接受数、提交数、前向次数与耗时是四个口径；同随机种子也不自动保证逐token相同。"
+    ],
+    "deliverable": "一份8行位置CSV、可重复运行的标准库脚本、一页包含原文段落链接的边界说明。",
+    "acceptance": "a=0时新anchor101、下一块102–108；a=7时新anchor108、下一块109–115。8行检查通过，能说明未提交草稿不进入canvas前缀，并区分2.7 tokens/forward与实际吞吐。仅为索引和测量口径练习，不是完整speculative sampler、GPU benchmark或性能归因成果。"
+  },
+  "progress": []
+}
