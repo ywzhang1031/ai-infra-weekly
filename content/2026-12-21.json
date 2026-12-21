@@ -1,0 +1,112 @@
+{
+  "date": "2026-12-21",
+  "title": "从等待到过载：推理归因与训练恢复的证据边界",
+  "summary": "先核对时间线与物理量级，再解释KV过载正反馈；以独立的观测、判定和恢复职责处理训练停滞。",
+  "tags": [
+    "推理性能",
+    "KV cache",
+    "profiling",
+    "训练可靠性",
+    "MoE"
+  ],
+  "window": {
+    "start": "2026-12-14",
+    "end": "2026-12-21"
+  },
+  "sourceHealth": "degraded",
+  "coverage": [
+    "窗口2026-12-14—2026-12-21（Asia/Shanghai，7天，未扩窗）。3篇重点、5条关注均打开第一方原文核对日期：论文v1均12/17，vLLM博客12/15、PyTorch博客12/16。recent-list的12/18公告日不作论文提交日。无窗口外延伸阅读。",
+    "collector原始分族计数arXiv280/RSS34/HTML16/Trending9，含重复及窗外feed项；最终缓存315条含2告警。按arXiv ID/规范URL去重263条发现记录：论文222、RSS18、HTML14、Trending9；不是263篇已读论文。未触发全局360上限，各来源cap仍限制覆盖。",
+    "source_health=degraded：arXiv API180条最新12/17仍在7天内，但触发3天陈旧阈值；五类RSS均0后使用recent-list，每类cap20。统计latest12/18含公告日期。fallback覆盖缺口不等于无相关论文。",
+    "窗内RSS为Google5/Microsoft1/HuggingFace8/BAIR2/NVIDIA2；HTML vLLM6、PyTorch8个无列表日期候选。仅入选PyTorch文章已核验12/16，其余不自动当本期。LMSYS动态parser0，1次官方定向查询无结果，仍缺列表覆盖。Trending日期为发现时间，不当发布证据。",
+    "历史公开期刊及filtered shortlist按canonical URL/arXiv ID/标题核对，入选无重复；跨来源版本合并。Prefix-Cache论文说明扩展旧技术报告，旧稿不作本期新证据。未扩窗、无Jev、额外模型API、强制社交搜索或招聘扫描。",
+    "已视觉检查vLLM Figure1、StallRelay Figure1、Prefix-Cache PDF Figure1与PyTorch图示；Prefix-Cache inline SVG无可下载图，仅一次PDF fallback后本地裁图。其他关注项无图时不追加PDF回退；公式只在私有报告展示已核对表达，公开schema不加HTML。vLLM附CSV返回404，不能声称其原始timestamp可复算。原文实验均未由本站独立复现；代码可运行性与未注明精度均保留边界。"
+  ],
+  "highlights": [
+    {
+      "title": "When the Trace Blamed All-Reduce: Checking a Profiler Against Physical Bounds in vLLM",
+      "url": "https://vllm.ai/blog/2026-12-15-when-the-trace-blamed-all-reduce",
+      "published": "2026-12-15",
+      "topic": "推理性能归因",
+      "summary": "collective 区间很长，可能是其他 rank 在等待迟到者。先用流量与带宽核对量级，再沿 CPU→GPU 时间线找原因。",
+      "mechanism": "HIP graph 覆盖不足让部分 shape 回到 eager 提交；CPU 争用放大 launch 间隙。扩展捕获与 AITER 路径后重新 profile，才定位 W4A8 MoE GEMM，并按 shape 调 tile、按 TP 选择 scale 布局。",
+      "limits": "单节点8×MI355X、gpt-oss-120b，MXFP4权重/FP8激活；TP1/2/4/8、并发4–256、1K/1K及8K/1K。56组中仅32组有旧InferenceX基线：整栈吞吐几何均值1.63×/1.48×，不是单因素收益。TP8单点39 MB、150–240 GB/s对应0.16–0.26 ms，远小于7.81 ms rank差和另测130–160 ms主机停顿。规格roofline的字节量为模型估算，非HBM计数器；测量用vLLM0.23.1-dev，当前示例镜像已为0.35.0rc1。附CSV本次404；本站未复跑。",
+      "reading": "先读Figure1与Bound the transfer component → Evaluate the first explanation和host对照 → Fix与Figure3 → Ablation表 → End-to-end results及Serving recipe。先辨认指标，再看标题倍数。"
+    },
+    {
+      "title": "Prefix-Cache Thrashing: Stability Limits and Admission Control in LLM Agent Serving",
+      "url": "https://arxiv.org/abs/2612.29390v1",
+      "published": "2026-12-17",
+      "topic": "KV cache与准入控制",
+      "summary": "突发流量把会话上下文挤出KV池后，重新prefill使处理更慢、排队更长，形成持续到观察结束的正反馈。",
+      "mechanism": "FCFS/LRU模型分析all-miss容量阈值；以会话数而非单个请求限制准入，或在轮次之间暂停部分会话以保护前缀。无损排队保留任务，却未必最大化按时完成goodput。",
+      "limits": "SGLang0.5.22/vLLM0.32.0；默认Qwen2.5-7B/A10080GB、300k-token池，另测A40/H200/TP4-32B。合成2000-token首轮、每轮100输出+550新token、工具均时5s；配对种子，cache-off 32会话校准。200会话/分钟突发在初始30/30实验失去命中。FCFS/LRU定理有独立性等假设，真实引擎有partial prefix、refresh及抢占；不是所有vLLM条件的稳定性保证。n*=7在A100仅2/4队列有界，保命中不等于保排队。权重/KV精度及完整复跑入口未从来源确认；191页附录未全量审证明。",
+      "reading": "§2工作负载与控制器 → Figure1/§3.1 → §3.3的gate wait和goodput → §7局限 → Appendix A.3校准、B.4 cap比较。理论§4–5最后读，勿把模拟结论直接当引擎保证。"
+    },
+    {
+      "title": "StallRelay: Separating Stall Detection from Recovery in Distributed Training",
+      "url": "https://arxiv.org/abs/2612.27823v1",
+      "published": "2026-12-17",
+      "topic": "分布式训练可靠性",
+      "summary": "进程活着不等于训练前进；观测器失联也不能直接判定GPU死锁。检测器报告证据与unknown，由应用结合checkpoint决定等待或恢复。",
+      "mechanism": "关联heartbeat、phase/progress、collective参与/参数、host调用与queue completion。规则保留满足/不满足/未知三值；事件携带run/实例/有效性，consumer去重、校验后在子进程调用恢复策略。超时handler不等于动作未发生。",
+      "limits": "A800/PyTorch2.6/CUDA12.4及910B4-32GiB/torch_npu2.3.1/CANN8.0.RC2，多数为双设备DDP。A800文本对照为约13M、4层Transformer、WikiText-2、context256、每rank batch16、AdamW；10次独立启动。SUM/MAX不一致通知中位68.6ms；14次checkpoint组重启状态匹配只限相同backend/精度/设备数等条件。0.04–1.17%开销另测MLP/ResNet18，A800区间含0，不是LLM训练通用开销上限。文本精度未从来源确认；无真实硬件故障、网络故障或长期生产验证，代码可复跑入口未确认。",
+      "reading": "Figure1与§3.2身份 → §3.3 unknown语义和实际stream marker → §3.5隔离恢复 → §4.3/Table3文本对照 → §4.6恢复一致性 → §4.7/Table5开销区间。"
+    }
+  ],
+  "watch": [
+    {
+      "title": "Cov-EPLB: Covariance-Aware Expert Parallel Load Balancing",
+      "url": "https://arxiv.org/abs/2612.28972v1",
+      "published": "2026-12-17",
+      "topic": "MoE与专家并行",
+      "summary": "平均负载接近均匀仍会每步有straggler。加载时按router相关性分散专家，在线按协方差收益与噪声阈值交换；先读§2.2方差分解，再读§3和Table2–3。",
+      "limits": "8×B200-179GB/CUDA12.8、10次均值；Inkling-FP8 TP8/EP8与DeepSeek-V4.1-Flash DP8/EP8。decode batch512/768，吞吐相对Static EP仅1.011×/1.023×；接近oracle不等于大倍数加速。未复跑/核验PR合入，V4.1精度未确认。"
+    },
+    {
+      "title": "SieveTok: Stateless, Exact GPU Tokenization for Batch and Online Workloads",
+      "url": "https://arxiv.org/abs/2612.28884v1",
+      "published": "2026-12-17",
+      "topic": "CPU/GPU数据通路",
+      "summary": "把常见词表命中放到L2快速路径，罕见BPE merge去重分桶；用独立SM/队列/拷贝引擎让在线请求与批量tokenization共存。阅读§4–5与§6.1口径。",
+      "limits": "多种RTX/GH200服务器，HF tokenizers0.22.2为精确性oracle，六类BPE；kernel GB/s、host-to-host和持续负载须分开。八卡195–326GB/s为短窗吞吐；长piece可跌至0.4–0.7GB/s，持续负载慢化尚未解释。不是LLM生成吞吐。"
+    },
+    {
+      "title": "DIC: Decoupling GPU-Initiated Communication from RNIC Control Interfaces",
+      "url": "https://arxiv.org/abs/2612.28874v1",
+      "published": "2026-12-17",
+      "topic": "GPU发起通信与RDMA",
+      "summary": "GPU只发布64B CORD，NIC本地executor翻译为WQE并跟踪完成；降低GPU代码对RNIC格式的依赖。读§3接口发布/回收、§4完成语义，再读§6.4负载反例。",
+      "limits": "400Gb/s FPGA RNIC、最多16×H20；同卡vendor IBGDA对照，4B put+signal RTT20.3 vs26.4µs。NVLink关闭时小batch dispatch约低5–10%，128 token/rank却在EP8/16高12.7%/6.7%。另有ConnectX7参考，不能混当同卡消融；无端到端模型加速结论。"
+    },
+    {
+      "title": "ReAdam: Reformulating Adam for Low-bit Quantization",
+      "url": "https://arxiv.org/abs/2612.29311v1",
+      "published": "2026-12-17",
+      "topic": "训练优化器显存",
+      "summary": "将Adam状态重参数化为梯度尺度与归一化有效更新，再压缩尺度/量化更新；量化前的代数等价不保证量化后轨迹完全一致。先读§3.2，再对照§4运行时与Table1。",
+      "limits": "RTX A6000-48GB/B200-180GB，三seed均值/标准差；覆盖GPT2/C4预训练、Llama微调等。相对LPMM优化器状态省5.3%，不是整次训练显存降5.3%；相对8-bit AdamW为另一口径。大模型显存表含分析外推，非全部实训；未独立复跑。"
+    },
+    {
+      "title": "Performant Profiling: Mapping CUDA Graph Kernels to Fully Qualified PyTorch Layer Names",
+      "url": "https://pytorch.org/blog/performant-profiling-mapping-cuda-graph-kernels-to-fully-qualified-pytorch-layer-names/",
+      "published": "2026-12-16",
+      "topic": "框架编译与profiling",
+      "summary": "编译时记录kernel对应的layer FQN，用CUDA graph node ID与运行trace关联，融合算子用多个FQN。解决graph replay跳过CPU launch后层名丢失的问题。",
+      "limits": "12/16原文要求CUDA13.1+、cuda-python、Inductor cudagraph_kernel_annotations及nsys --cuda-graph-trace node；示例小卷积网络15个kernel。未给硬件/LLM workload/误差条，零运行时增量是机制说明，非本站性能测量。未验证现有环境兼容。"
+    }
+  ],
+  "practice": {
+    "title": "用CPU复算一次collective归因的数量级边界",
+    "duration": "约90分钟",
+    "requirements": "普通CPU、Python3标准库和已核验的vLLM原文Figure1。无需GPU、模型、服务或原文失效CSV。",
+    "steps": [
+      "从Figure1转录8个rank的collective持续时间为CSV：0.17、7.84、6.09、7.93、7.98、7.97、7.97、7.98 ms；注明“图中读数”，不能称原始timestamp。",
+      "写标准库脚本复算max-min=7.81ms；按十进制39MB与150/240GB/s计算约0.26/0.1625ms，并计算7.81/0.26约30。把另一实验的130–160ms主机停顿单列，不与上述区间相加。",
+      "写一页诊断说明：这些数能否排除“全是字节传输”的解释；尚需哪些同rank CPU launch、GPU开始及到达时间来建立因果。对照原文host竞争对照和capture ablation，列出可证伪的下一步。"
+    ],
+    "deliverable": "8行CSV、可重复运行的Python脚本、一页含原文图号/单位/缺失证据的说明。",
+    "acceptance": "脚本三项数值在舍入容差内通过；明确0.17ms是collective持续时间、7.81ms是跨rank差，不冒充网络wire time；说明源CSV404。此为原文数据复算建议，不是新GPU benchmark或profiler归因成果。"
+  },
+  "progress": []
+}
